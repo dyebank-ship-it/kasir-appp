@@ -83,19 +83,53 @@ public class MainActivity extends Activity {
         }).setNegativeButton("Batal", null).show();
     }
 
+    /** Tanpa awalan: alamat IP/port/.local dianggap http (jaringan toko), nama domain dianggap https (VPS). */
+    private static String normalisasi(String v) {
+        v = v.trim();
+        if (!v.matches("(?i)^https?://.*")) {
+            String host = v.split("/")[0];
+            boolean lokal = host.matches("^[0-9.]+(:\\d+)?$") || host.contains(":") || host.endsWith(".local") || host.startsWith("localhost");
+            v = (lokal ? "http://" : "https://") + v;
+        }
+        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+        return v;
+    }
+
+    /** Sama server bila nama host sama (http dialihkan ke https oleh server tetap diterima dan alamat tersimpan diperbarui). */
+    private boolean serverSama(Uri u) {
+        if (server.isEmpty() || u.getHost() == null) return false;
+        Uri s = Uri.parse(server);
+        if (s.getHost() == null || !s.getHost().equalsIgnoreCase(u.getHost())) return false;
+        String baru = u.getScheme() + "://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+        if (!baru.equalsIgnoreCase(server)) {
+            server = baru;
+            getSharedPreferences("kasir", MODE_PRIVATE).edit().putString("server", server).apply();
+        }
+        return true;
+    }
+
+    private boolean dialogGalat;
+    private void galat(String pesan) {
+        if (dialogGalat) return;
+        dialogGalat = true;
+        new AlertDialog.Builder(this).setTitle("Tidak bisa tersambung")
+            .setMessage("Alamat: " + server + "\n\n" + pesan + "\n\nPeriksa internet HP dan alamat server.")
+            .setPositiveButton("Coba lagi", (d, w) -> { dialogGalat = false; buka(); })
+            .setNeutralButton("Ganti alamat", (d, w) -> { dialogGalat = false; tanyaAlamat(); })
+            .setOnCancelListener(d -> dialogGalat = false).show();
+    }
+
     private void tanyaAlamat() {
         final EditText in = new EditText(this);
         in.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
-        in.setHint("192.168.1.5:5000");
-        in.setText(server.replace("http://", ""));
+        in.setHint("192.168.1.5:5000 atau toko.contoh.com");
+        in.setText(server.replace("http://", "").replace("https://", ""));
         new AlertDialog.Builder(this).setTitle("Alamat komputer toko").setMessage("Isi alamat dan port server Kasir.")
             .setView(in).setCancelable(server.length() > 0)
             .setPositiveButton("Simpan", (d, w) -> {
                 String v = in.getText().toString().trim();
                 if (v.isEmpty()) { tanyaAlamat(); return; }
-                if (!v.startsWith("http")) v = "http://" + v;
-                while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
-                server = v;
+                server = normalisasi(v);
                 getSharedPreferences("kasir", MODE_PRIVATE).edit().putString("server", server).apply();
                 buka();
             }).show();
@@ -139,7 +173,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
             Uri u = r.getUrl();
-            if (server.isEmpty() || !u.toString().startsWith(server)) {
+            if (!serverSama(u)) {
                 Toast.makeText(MainActivity.this, "Alamat di luar server kasir diblokir.", Toast.LENGTH_SHORT).show();
                 return true;
             }
@@ -151,6 +185,16 @@ public class MainActivity extends Activity {
                 return true;
             }
             return false;
+        }
+
+        @Override
+        public void onReceivedError(WebView v, WebResourceRequest r, android.webkit.WebResourceError e) {
+            if (r.isForMainFrame()) galat(String.valueOf(e.getDescription()));
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse e) {
+            if (r.isForMainFrame() && e.getStatusCode() >= 500) galat("Server membalas kesalahan " + e.getStatusCode() + ".");
         }
 
         @Override
